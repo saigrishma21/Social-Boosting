@@ -21,20 +21,41 @@ jobs:
         working-directory: SocialBoost/mobile
 
     steps:
+      # Step 1: Checkout GitHub repository
       - name: Checkout SocialBoost Repository
         uses: actions/checkout@v4
 
+      # Step 2: Configure Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      # Step 3: Install application dependencies
       - name: Install SocialBoost Dependencies
         run: npm install
 
+      # Step 4: Verify Expo configuration
       - name: Verify Expo Configuration
         run: npx expo config --type public
 
+      # Step 5: Link existing Expo project
+      - name: Link Existing SocialBoost Expo Project
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest init \
+            --id 9d785467-9dc7-4d76-941f-174bd0069d76 \
+            --non-interactive
+
+      # Step 6: Verify EAS project configuration
+      - name: Verify EAS Project
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest project:info
+
+      # Step 7: Build Android APK
       - name: Build SocialBoost Android APK
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
