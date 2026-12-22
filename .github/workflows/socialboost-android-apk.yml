@@ -1,0 +1,48 @@
+
+name: SocialBoost Android APK Build
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - main
+    paths:
+      - "SocialBoost/mobile/**"
+      - ".github/workflows/socialboost-android-apk.yml"
+
+jobs:
+  build-android:
+    name: Build SocialBoost APK
+
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: SocialBoost/mobile
+
+    steps:
+      - name: Checkout SocialBoost Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Mobile Dependencies
+        run: npm install
+
+      - name: Verify Expo Configuration
+        run: npx expo config --type public
+
+      - name: Build Android APK Using Expo EAS
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: >
+          npx eas-cli@latest build
+          --platform android
+          --profile preview
+          --non-interactive
+          --wait
+
