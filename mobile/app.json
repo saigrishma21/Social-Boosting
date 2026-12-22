@@ -1,0 +1,23 @@
+
+{
+  "expo": {
+    "name": "SocialBoost",
+    "slug": "socialboost",
+    "owner": "socialboosting",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.socialboost.app",
+      "versionCode": 1
+    },
+    "ios": {
+      "bundleIdentifier": "com.socialboost.app"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9d785467-9dc7-4d76-941f-174bd0069d76"
+      }
+    }
+  }
+}
