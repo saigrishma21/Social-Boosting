@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "SocialBoost",
+    "slug": "socialboost",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "backgroundColor": "#090d1a"
+    },
+    "android": {
+      "package": "com.socialboost.app",
+      "versionCode": 1
+    },
+    "ios": {
+      "bundleIdentifier": "com.socialboost.app"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

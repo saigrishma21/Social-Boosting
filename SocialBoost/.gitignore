@@ -1,0 +1,24 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.ppk
+*.key
+
+# Node
+node_modules/
+.expo/
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
