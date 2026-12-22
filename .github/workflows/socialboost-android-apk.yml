@@ -2,8 +2,18 @@
 name: SocialBoost Android APK Build
 
 on:
+  # Enable manual Run workflow button
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Select SocialBoost Android build type"
+        required: true
+        type: choice
+        default: preview
+        options:
+          - preview
 
+  # Automatically build when mobile source changes
   push:
     branches:
       - main
@@ -14,7 +24,6 @@ on:
 jobs:
   build-android:
     name: Build SocialBoost APK
-
     runs-on: ubuntu-latest
 
     defaults:
@@ -30,19 +39,32 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Mobile Dependencies
+      - name: Install SocialBoost Dependencies
         run: npm install
 
       - name: Verify Expo Configuration
         run: npx expo config --type public
 
-      - name: Build Android APK Using Expo EAS
+      - name: Link Existing SocialBoost Expo Project
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: >
-          npx eas-cli@latest build
-          --platform android
-          --profile preview
-          --non-interactive
-          --wait
+        run: |
+          npx eas-cli@latest init \
+            --id 9d785467-9dc7-4d76-941f-174bd0069d76 \
+            --non-interactive
 
+      - name: Verify EAS Project
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest project:info
+
+      - name: Build SocialBoost Android APK
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx eas-cli@latest build \
+            --platform android \
+            --profile preview \
+            --non-interactive \
+            --wait
