@@ -5,7 +5,8 @@ from fastapi import (
     FastAPI,
     Depends,
     HTTPException,
-    status
+    status,
+    Request
 )
 from fastapi.security import (
     HTTPBearer,
@@ -38,7 +39,8 @@ from .security import (
 # APPLICATION CONFIGURATION
 # --------------------------------------------------
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
+APP_ENV = os.getenv("APP_ENV", "development").lower()
 
 app = FastAPI(
     title="SocialBoost API",
@@ -60,11 +62,37 @@ allowed_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"]
 )
 
+
+# --------------------------------------------------
+# SECURITY RESPONSE HEADERS
+# --------------------------------------------------
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+
+    if APP_ENV == "production":
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
+
+    return response
+
+
+# --------------------------------------------------
+# AUTHENTICATION CONFIGURATION
+# --------------------------------------------------
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -182,6 +210,14 @@ def register_user(
             detail="An account with this email already exists"
         )
 
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Registration could not be completed"
+        )
+
     return user
 
 
@@ -213,7 +249,8 @@ def login_user(
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password"
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     token = create_access_token(user.id)
@@ -238,7 +275,8 @@ def get_current_user(
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required"
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     payload = decode_access_token(
@@ -248,7 +286,8 @@ def get_current_user(
     if not payload or not payload.get("sub"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired token"
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     try:
@@ -257,7 +296,8 @@ def get_current_user(
     except (ValueError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token"
+            detail="Invalid token",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     user = db.get(User, user_id)
@@ -265,7 +305,8 @@ def get_current_user(
     if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account unavailable"
+            detail="User account unavailable",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
     return user
