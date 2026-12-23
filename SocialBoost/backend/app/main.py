@@ -1,5 +1,6 @@
 
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import (
     FastAPI,
@@ -36,6 +37,7 @@ from .security import (
     verify_password,
     create_access_token,
     decode_access_token,
+    validate_security_configuration,
     ACCESS_TOKEN_EXPIRE_MINUTES
 )
 
@@ -44,24 +46,50 @@ from .security import (
 # APPLICATION CONFIGURATION
 # --------------------------------------------------
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_ENV = os.getenv("APP_ENV", "development").lower()
 
-# In-memory rate limiting is for initial testing only.
-# Production deployment should use shared Redis storage.
+
+# --------------------------------------------------
+# APPLICATION LIFESPAN
+# --------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    # Enforce JWT configuration during production startup
+    if APP_ENV == "production":
+        validate_security_configuration()
+
+    yield
+
+
+# --------------------------------------------------
+# RATE LIMITER CONFIGURATION
+# --------------------------------------------------
+
+# In-memory storage is for initial testing only.
+# Production should use shared Redis storage.
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[],
     storage_uri="memory://"
 )
 
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
 app = FastAPI(
     title="SocialBoost API",
     description="SocialBoost authentication and social growth API",
-    version=APP_VERSION
+    version=APP_VERSION,
+    lifespan=lifespan
 )
 
 app.state.limiter = limiter
+
 app.add_exception_handler(
     RateLimitExceeded,
     _rate_limit_exceeded_handler
@@ -95,6 +123,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+
     response = await call_next(request)
 
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -124,6 +153,7 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 @app.get("/")
 def home():
+
     return {
         "application": "SocialBoost",
         "status": "running",
@@ -137,6 +167,7 @@ def home():
 
 @app.get("/health")
 def health():
+
     return {
         "status": "healthy",
         "application": "SocialBoost",
@@ -150,6 +181,7 @@ def health():
 
 @app.get("/ready")
 def readiness(db: Session = Depends(get_db)):
+
     try:
         db.execute(text("SELECT 1"))
 
@@ -172,6 +204,7 @@ def readiness(db: Session = Depends(get_db)):
 
 @app.get("/health/db")
 def database_health(db: Session = Depends(get_db)):
+
     try:
         db.execute(text("SELECT 1"))
 
@@ -202,6 +235,7 @@ def register_user(
     user_request: UserRegister,
     db: Session = Depends(get_db)
 ):
+
     email = str(user_request.email).strip().lower()
 
     existing_user = db.scalar(
@@ -258,6 +292,7 @@ def login_user(
     user_request: UserLogin,
     db: Session = Depends(get_db)
 ):
+
     email = str(user_request.email).strip().lower()
 
     user = db.scalar(
@@ -297,6 +332,7 @@ def get_current_user(
     ),
     db: Session = Depends(get_db)
 ):
+
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -348,6 +384,7 @@ def get_current_user(
 def get_profile(
     current_user: User = Depends(get_current_user)
 ):
+
     return current_user
 
 
@@ -357,6 +394,7 @@ def get_profile(
 
 @app.get("/api/v1/platforms")
 def platforms():
+
     return {
         "items": [
             {
