@@ -6,11 +6,15 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.main import app
+from app.main import app, limiter
 from app.database import Base, get_db
 from app import security
 
-# Use an isolated in-memory database for tests
+
+# --------------------------------------------------
+# TEST DATABASE CONFIGURATION
+# --------------------------------------------------
+
 TEST_DATABASE_URL = "sqlite://"
 
 test_engine = create_engine(
@@ -26,15 +30,24 @@ TestingSessionLocal = sessionmaker(
 )
 
 
+# --------------------------------------------------
+# TEST CLIENT FIXTURE
+# --------------------------------------------------
+
 @pytest.fixture
 def client(monkeypatch):
 
+    # Use a test-only JWT secret
     monkeypatch.setattr(
         security,
         "JWT_SECRET",
         "test-only-secret-key-with-more-than-32-bytes"
     )
 
+    # Reset rate limits before every test
+    limiter.reset()
+
+    # Create isolated test database tables
     Base.metadata.create_all(bind=test_engine)
 
     def override_get_db():
@@ -46,19 +59,35 @@ def client(monkeypatch):
 
     app.dependency_overrides[get_db] = override_get_db
 
-    with TestClient(app) as test_client:
-        yield test_client
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
 
-    app.dependency_overrides.clear()
-    Base.metadata.drop_all(bind=test_engine)
+    finally:
+        app.dependency_overrides.clear()
 
+        # Clear rate-limit counters after every test
+        limiter.reset()
+
+        # Remove test database tables
+        Base.metadata.drop_all(bind=test_engine)
+
+
+# --------------------------------------------------
+# HEALTH CHECK TEST
+# --------------------------------------------------
 
 def test_health_check(client):
+
     response = client.get("/health")
 
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
 
+
+# --------------------------------------------------
+# USER REGISTRATION TEST
+# --------------------------------------------------
 
 def test_user_registration(client):
 
@@ -75,6 +104,10 @@ def test_user_registration(client):
     assert response.json()["email"] == "tester@example.com"
     assert "password_hash" not in response.json()
 
+
+# --------------------------------------------------
+# DUPLICATE REGISTRATION TEST
+# --------------------------------------------------
 
 def test_duplicate_registration(client):
 
@@ -97,6 +130,10 @@ def test_duplicate_registration(client):
     assert first.status_code == 201
     assert second.status_code == 409
 
+
+# --------------------------------------------------
+# SUCCESSFUL LOGIN TEST
+# --------------------------------------------------
 
 def test_successful_login(client):
 
@@ -122,6 +159,10 @@ def test_successful_login(client):
     assert response.json()["access_token"]
 
 
+# --------------------------------------------------
+# INVALID PASSWORD TEST
+# --------------------------------------------------
+
 def test_invalid_password(client):
 
     client.post(
@@ -144,9 +185,13 @@ def test_invalid_password(client):
     assert response.status_code == 401
 
 
+# --------------------------------------------------
+# AUTHENTICATED PROFILE TEST
+# --------------------------------------------------
+
 def test_authenticated_profile(client):
 
-    client.post(
+    registration = client.post(
         "/api/v1/auth/register",
         json={
             "full_name": "Profile Tester",
@@ -155,6 +200,8 @@ def test_authenticated_profile(client):
         }
     )
 
+    assert registration.status_code == 201
+
     login = client.post(
         "/api/v1/auth/login",
         json={
@@ -162,6 +209,8 @@ def test_authenticated_profile(client):
             "password": "StrongPassword123!"
         }
     )
+
+    assert login.status_code == 200
 
     token = login.json()["access_token"]
 
@@ -176,8 +225,44 @@ def test_authenticated_profile(client):
     assert response.json()["email"] == "profile@example.com"
 
 
+# --------------------------------------------------
+# UNAUTHENTICATED PROFILE TEST
+# --------------------------------------------------
+
 def test_profile_without_token(client):
 
     response = client.get("/api/v1/auth/me")
 
     assert response.status_code == 401
+
+
+# --------------------------------------------------
+# REGISTRATION RATE LIMIT TEST
+# --------------------------------------------------
+
+def test_registration_rate_limit(client):
+
+    payload = {
+        "full_name": "Rate Limit Tester",
+        "email": "ratelimit@example.com",
+        "password": "StrongPassword123!"
+    }
+
+    responses = []
+
+    # Send six requests from the same test client IP
+    for _ in range(6):
+        response = client.post(
+            "/api/v1/auth/register",
+            json=payload
+        )
+        responses.append(response)
+
+    # First five requests are within the configured limit
+    assert all(
+        response.status_code != 429
+        for response in responses[:5]
+    )
+
+    # Sixth request must be rate limited
+    assert responses[5].status_code == 429
