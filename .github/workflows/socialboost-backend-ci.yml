@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   backend-tests:
-    name: Backend Tests
+    name: Backend Tests and Migration Validation
     runs-on: ubuntu-latest
 
     defaults:
@@ -60,3 +60,21 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m pytest -v tests/
+
+      - name: Validate Alembic configuration
+        env:
+          PYTHONPATH: .
+        run: |
+          alembic --version
+          python -c "from alembic.config import Config; config = Config('alembic.ini'); assert config.get_main_option('script_location') == 'migrations'; print('Alembic configuration loaded successfully')"
+
+      - name: Validate migration history
+        env:
+          PYTHONPATH: .
+        run: |
+          alembic history
+          alembic heads
+
+      - name: Validate initial migration revision
+        run: |
+          python -c "from pathlib import Path; from importlib.util import spec_from_file_location, module_from_spec; p = Path('migrations/versions/0001_initial_users.py'); spec = spec_from_file_location('initial_users', p); module = module_from_spec(spec); spec.loader.exec_module(module); assert module.revision == '0001_initial_users'; assert module.down_revision is None; print('Initial users migration validated successfully')"
