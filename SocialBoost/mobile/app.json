@@ -1,10 +1,24 @@
+
 {
   "expo": {
     "name": "SocialBoost",
     "slug": "socialboost",
     "owner": "socialboosting",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./socialboost-icon.png",
+    "splash": {
+      "image": "./socialboost-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#090d1a"
+    },
     "android": {
-      "package": "com.socialboost.app"
+      "package": "com.socialboost.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./socialboost-icon.png",
+        "backgroundColor": "#090d1a"
+      }
     },
     "extra": {
       "eas": {
