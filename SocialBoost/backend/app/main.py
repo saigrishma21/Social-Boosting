@@ -18,6 +18,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
+from slowapi.middleware import SlowAPIMiddleware
+
 from .database import get_db
 from .models import User
 from .schemas import (
@@ -39,14 +44,30 @@ from .security import (
 # APPLICATION CONFIGURATION
 # --------------------------------------------------
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 APP_ENV = os.getenv("APP_ENV", "development").lower()
+
+# In-memory rate limiting is for initial testing only.
+# Production deployment should use shared Redis storage.
+limiter = Limiter(
+    key_func=get_remote_address,
+    default_limits=[],
+    storage_uri="memory://"
+)
 
 app = FastAPI(
     title="SocialBoost API",
     description="SocialBoost authentication and social growth API",
     version=APP_VERSION
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(
+    RateLimitExceeded,
+    _rate_limit_exceeded_handler
+)
+
+app.add_middleware(SlowAPIMiddleware)
 
 
 # --------------------------------------------------
@@ -175,11 +196,13 @@ def database_health(db: Session = Depends(get_db)):
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED
 )
+@limiter.limit("5/minute")
 def register_user(
-    request: UserRegister,
+    request: Request,
+    user_request: UserRegister,
     db: Session = Depends(get_db)
 ):
-    email = str(request.email).strip().lower()
+    email = str(user_request.email).strip().lower()
 
     existing_user = db.scalar(
         select(User).where(User.email == email)
@@ -192,9 +215,9 @@ def register_user(
         )
 
     user = User(
-        full_name=request.full_name.strip(),
+        full_name=user_request.full_name.strip(),
         email=email,
-        password_hash=hash_password(request.password)
+        password_hash=hash_password(user_request.password)
     )
 
     try:
@@ -229,11 +252,13 @@ def register_user(
     "/api/v1/auth/login",
     response_model=TokenResponse
 )
+@limiter.limit("5/minute")
 def login_user(
-    request: UserLogin,
+    request: Request,
+    user_request: UserLogin,
     db: Session = Depends(get_db)
 ):
-    email = str(request.email).strip().lower()
+    email = str(user_request.email).strip().lower()
 
     user = db.scalar(
         select(User).where(User.email == email)
@@ -242,7 +267,7 @@ def login_user(
     if (
         not user
         or not verify_password(
-            request.password,
+            user_request.password,
             user.password_hash
         )
         or not user.is_active
