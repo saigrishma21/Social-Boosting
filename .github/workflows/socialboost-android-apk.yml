@@ -30,33 +30,26 @@ jobs:
 
     steps:
 
-      # 1. Checkout repository
       - name: Checkout SocialBoost Repository
         uses: actions/checkout@v4
 
-      # 2. Setup Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      # 3. Install dependencies
       - name: Install SocialBoost Dependencies
         run: npm install
 
-      # 4. Align Expo packages with SDK
-      - name: Fix Expo Dependency Versions
-        run: npx expo install --fix
+      - name: Verify Expo Dependency Versions
+        run: npm ls expo expo-font react react-native
 
-      # 5. Run Expo dependency diagnostics
-      - name: Check Expo Dependencies
+      - name: Run Expo Doctor
         run: npx expo-doctor
 
-      # 6. Verify Expo configuration
       - name: Verify Expo Configuration
         run: npx expo config --type public
 
-      # 7. Link existing Expo project
       - name: Link SocialBoost Expo Project
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -65,14 +58,12 @@ jobs:
             --id 9d785467-9dc7-4d76-941f-174bd0069d76 \
             --non-interactive
 
-      # 8. Verify EAS project
       - name: Verify EAS Project
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           npx eas-cli@latest project:info
 
-      # 9. Build Android APK
       - name: Build SocialBoost Android APK
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
