@@ -35,17 +35,9 @@ class User(Base):
 
     password_hash = Column(String(255), nullable=False)
 
-    is_active = Column(
-        Boolean,
-        default=True,
-        nullable=False
-    )
+    is_active = Column(Boolean, default=True, nullable=False)
 
-    role = Column(
-        String(30),
-        default="user",
-        nullable=False
-    )
+    role = Column(String(30), default="user", nullable=False)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -53,9 +45,14 @@ class User(Base):
         nullable=False
     )
 
-    # Facebook Pages connected to this SocialBoost user
     facebook_pages = relationship(
         "FacebookPage",
+        back_populates="user",
+        cascade="all, delete-orphan"
+    )
+
+    facebook_oauth_states = relationship(
+        "FacebookOAuthState",
         back_populates="user",
         cascade="all, delete-orphan"
     )
@@ -76,13 +73,8 @@ class FacebookPage(Base):
         ),
     )
 
-    id = Column(
-        Integer,
-        primary_key=True,
-        index=True
-    )
+    id = Column(Integer, primary_key=True, index=True)
 
-    # SocialBoost account owner
     user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="CASCADE"),
@@ -90,40 +82,17 @@ class FacebookPage(Base):
         index=True
     )
 
-    # Facebook Page information
-    page_id = Column(
-        String(100),
-        nullable=False
-    )
+    page_id = Column(String(100), nullable=False)
 
-    page_name = Column(
-        String(255),
-        nullable=False
-    )
+    page_name = Column(String(255), nullable=False)
 
-    category = Column(
-        String(255),
-        nullable=True
-    )
+    category = Column(String(255), nullable=True)
 
-    # Encrypted Page access token.
-    # Never store the raw Facebook token here.
-    encrypted_access_token = Column(
-        Text,
-        nullable=False
-    )
+    encrypted_access_token = Column(Text, nullable=False)
 
-    # Optional token expiration timestamp
-    token_expires_at = Column(
-        DateTime(timezone=True),
-        nullable=True
-    )
+    token_expires_at = Column(DateTime(timezone=True), nullable=True)
 
-    is_active = Column(
-        Boolean,
-        default=True,
-        nullable=False
-    )
+    is_active = Column(Boolean, default=True, nullable=False)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -138,8 +107,49 @@ class FacebookPage(Base):
         nullable=False
     )
 
-    # Relationship to SocialBoost user
     user = relationship(
         "User",
         back_populates="facebook_pages"
+    )
+
+
+# --------------------------------------------------
+# FACEBOOK OAUTH STATE MODEL
+# --------------------------------------------------
+
+class FacebookOAuthState(Base):
+    __tablename__ = "facebook_oauth_states"
+
+    state_hash = Column(
+        String(64),
+        primary_key=True
+    )
+
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False
+    )
+
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True
+    )
+
+    consumed_at = Column(
+        DateTime(timezone=True),
+        nullable=True
+    )
+
+    user = relationship(
+        "User",
+        back_populates="facebook_oauth_states"
     )
