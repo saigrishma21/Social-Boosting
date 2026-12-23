@@ -258,9 +258,52 @@ def test_registration_rate_limit(client):
         )
         responses.append(response)
 
-    # First five requests are within the configured limit
+    # First five requests must not be rate limited
     assert all(
         response.status_code != 429
+        for response in responses[:5]
+    )
+
+    # Sixth request must be rate limited
+    assert responses[5].status_code == 429
+
+
+# --------------------------------------------------
+# LOGIN RATE LIMIT TEST
+# --------------------------------------------------
+
+def test_login_rate_limit(client):
+
+    # Create a test user
+    registration = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Login Rate Tester",
+            "email": "loginratelimit@example.com",
+            "password": "StrongPassword123!"
+        }
+    )
+
+    assert registration.status_code == 201
+
+    login_payload = {
+        "email": "loginratelimit@example.com",
+        "password": "StrongPassword123!"
+    }
+
+    responses = []
+
+    # Send six login requests from the same test client IP
+    for _ in range(6):
+        response = client.post(
+            "/api/v1/auth/login",
+            json=login_payload
+        )
+        responses.append(response)
+
+    # First five requests must be allowed
+    assert all(
+        response.status_code == 200
         for response in responses[:5]
     )
 
