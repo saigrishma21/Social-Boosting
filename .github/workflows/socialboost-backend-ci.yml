@@ -78,3 +78,19 @@ jobs:
       - name: Validate initial migration revision
         run: |
           python -c "from pathlib import Path; from importlib.util import spec_from_file_location, module_from_spec; p = Path('migrations/versions/0001_initial_users.py'); spec = spec_from_file_location('initial_users', p); module = module_from_spec(spec); spec.loader.exec_module(module); assert module.revision == '0001_initial_users'; assert module.down_revision is None; print('Initial users migration validated successfully')"
+
+      - name: Test database migration upgrade and rollback
+        env:
+          PYTHONPATH: .
+          DATABASE_URL: sqlite:///./ci_migration_test.db
+        run: |
+          echo "Running migration upgrade..."
+          alembic upgrade head
+
+          echo "Checking current migration..."
+          alembic current
+
+          echo "Running migration rollback..."
+          alembic downgrade base
+
+          echo "Migration upgrade and rollback completed successfully."
