@@ -9,10 +9,12 @@ from fastapi import (
     status,
     Request
 )
+
 from fastapi.security import (
     HTTPBearer,
     HTTPAuthorizationCredentials
 )
+
 from fastapi.middleware.cors import CORSMiddleware
 
 from sqlalchemy.orm import Session
@@ -26,12 +28,14 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from .database import get_db
 from .models import User
+
 from .schemas import (
     UserRegister,
     UserLogin,
     UserResponse,
     TokenResponse
 )
+
 from .security import (
     hash_password,
     verify_password,
@@ -40,6 +44,9 @@ from .security import (
     validate_security_configuration,
     ACCESS_TOKEN_EXPIRE_MINUTES
 )
+
+# FACEBOOK OAUTH ROUTER
+from .facebook_oauth import router as facebook_router
 
 
 # --------------------------------------------------
@@ -70,6 +77,7 @@ async def lifespan(app: FastAPI):
 
 # In-memory storage is for initial testing only.
 # Production should use shared Redis storage.
+
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[],
@@ -96,6 +104,9 @@ app.add_exception_handler(
 )
 
 app.add_middleware(SlowAPIMiddleware)
+
+# REGISTER FACEBOOK OAUTH ROUTER
+app.include_router(facebook_router)
 
 
 # --------------------------------------------------
