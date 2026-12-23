@@ -1,22 +1,42 @@
 
 import os
-import time
-import hmac
-import hashlib
 import secrets
+import hashlib
+
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    status,
+)
+from fastapi.security import (
+    HTTPBearer,
+    HTTPAuthorizationCredentials,
+)
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+
+from .database import get_db
+from .models import User, FacebookPage, FacebookOAuthState
+from .security import decode_access_token
+from .token_encryption import encrypt_token, validate_encryption_configuration
 
 
 # --------------------------------------------------
-# FACEBOOK OAUTH CONFIGURATION
+# ROUTER AND CONFIGURATION
 # --------------------------------------------------
 
-router = APIRouter(prefix="/api/v1/facebook", tags=["Facebook"])
+router = APIRouter(
+    prefix="/api/v1/facebook",
+    tags=["Facebook"]
+)
 
 APP_ENV = os.getenv("APP_ENV", "development").lower()
 
@@ -45,8 +65,9 @@ FACEBOOK_PERMISSIONS = [
     "read_insights",
 ]
 
-STATE_COOKIE_NAME = "socialboost_fb_oauth_state"
-STATE_MAX_AGE = 600
+STATE_MAX_AGE_SECONDS = 600
+
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 # --------------------------------------------------
@@ -54,6 +75,7 @@ STATE_MAX_AGE = 600
 # --------------------------------------------------
 
 def validate_facebook_configuration():
+
     required = {
         "META_APP_ID": META_APP_ID,
         "META_APP_SECRET": META_APP_SECRET,
@@ -70,87 +92,85 @@ def validate_facebook_configuration():
 
     if missing:
         raise HTTPException(
-            status_code=503,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Facebook integration is not configured"
         )
 
     if not FACEBOOK_GRAPH_API_VERSION.startswith("v"):
         raise HTTPException(
-            status_code=503,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Invalid Facebook Graph API version"
         )
 
     if len(FACEBOOK_STATE_SECRET.encode("utf-8")) < 32:
         raise HTTPException(
-            status_code=503,
-            detail="Facebook OAuth state secret must contain at least 32 bytes"
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Facebook OAuth state secret is invalid"
         )
 
-    if APP_ENV == "production" and not FACEBOOK_REDIRECT_URI.startswith(
-        "https://"
-    ):
+    if APP_ENV == "production" and not FACEBOOK_REDIRECT_URI.startswith("https://"):
         raise HTTPException(
-            status_code=503,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Production Facebook redirect URI must use HTTPS"
         )
 
 
 # --------------------------------------------------
-# OAUTH STATE GENERATION
+# SOCIALBOOST USER AUTHENTICATION
 # --------------------------------------------------
 
-def generate_oauth_state():
-    timestamp = str(int(time.time()))
-    nonce = secrets.token_urlsafe(32)
+def get_authenticated_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+):
 
-    message = f"{timestamp}.{nonce}"
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
 
-    signature = hmac.new(
-        FACEBOOK_STATE_SECRET.encode("utf-8"),
-        message.encode("utf-8"),
-        hashlib.sha256
-    ).hexdigest()
+    payload = decode_access_token(credentials.credentials)
 
-    state = f"{message}.{signature}"
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired SocialBoost token",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
 
-    return state, nonce
-
-
-# --------------------------------------------------
-# OAUTH STATE VALIDATION
-# --------------------------------------------------
-
-def validate_oauth_state(state: str, cookie_nonce: str):
     try:
-        timestamp, nonce, signature = state.split(".", 2)
-
-        message = f"{timestamp}.{nonce}"
-
-        expected_signature = hmac.new(
-            FACEBOOK_STATE_SECRET.encode("utf-8"),
-            message.encode("utf-8"),
-            hashlib.sha256
-        ).hexdigest()
-
-        if not hmac.compare_digest(signature, expected_signature):
-            return False
-
-        if not hmac.compare_digest(nonce, cookie_nonce):
-            return False
-
-        issued_at = int(timestamp)
-        current_time = int(time.time())
-
-        if current_time - issued_at > STATE_MAX_AGE:
-            return False
-
-        if issued_at > current_time + 60:
-            return False
-
-        return True
-
+        user_id = int(payload["sub"])
     except (ValueError, TypeError):
-        return False
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token"
+        )
+
+    user = db.get(User, user_id)
+
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account unavailable"
+        )
+
+    return user
+
+
+# --------------------------------------------------
+# OAUTH STATE HELPERS
+# --------------------------------------------------
+
+def generate_state():
+    return secrets.token_urlsafe(48)
+
+
+def hash_state(state: str) -> str:
+    return hashlib.sha256(
+        state.encode("utf-8")
+    ).hexdigest()
 
 
 # --------------------------------------------------
@@ -158,11 +178,36 @@ def validate_oauth_state(state: str, cookie_nonce: str):
 # --------------------------------------------------
 
 @router.get("/connect")
-async def facebook_connect():
+def facebook_connect(
+    current_user: User = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
 
     validate_facebook_configuration()
 
-    state, nonce = generate_oauth_state()
+    state = generate_state()
+    state_hash = hash_state(state)
+
+    now = datetime.now(timezone.utc)
+
+    oauth_state = FacebookOAuthState(
+        state_hash=state_hash,
+        user_id=current_user.id,
+        created_at=now,
+        expires_at=now + timedelta(seconds=STATE_MAX_AGE_SECONDS),
+    )
+
+    try:
+        db.add(oauth_state)
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to initialize Facebook authorization"
+        )
 
     authorization_url = FACEBOOK_AUTHORIZE_URL.format(
         FACEBOOK_GRAPH_API_VERSION
@@ -177,26 +222,73 @@ async def facebook_connect():
         "scope": ",".join(FACEBOOK_PERMISSIONS),
     }
 
-    redirect_url = (
-        authorization_url + "?" + urlencode(params)
+    return {
+        "status": "ready",
+        "platform": "facebook",
+        "authorization_url": authorization_url + "?" + urlencode(params),
+        "expires_in": STATE_MAX_AGE_SECONDS,
+    }
+
+
+# --------------------------------------------------
+# CONSUME OAUTH STATE
+# --------------------------------------------------
+
+def consume_oauth_state(
+    state: str,
+    db: Session,
+):
+
+    state_hash = hash_state(state)
+
+    now = datetime.now(timezone.utc)
+
+    oauth_state = db.scalar(
+        select(FacebookOAuthState)
+        .where(FacebookOAuthState.state_hash == state_hash)
+        .with_for_update()
     )
 
-    response = RedirectResponse(
-        url=redirect_url,
-        status_code=302
-    )
+    if not oauth_state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired Facebook authorization state"
+        )
 
-    response.set_cookie(
-        key=STATE_COOKIE_NAME,
-        value=nonce,
-        max_age=STATE_MAX_AGE,
-        httponly=True,
-        secure=APP_ENV == "production",
-        samesite="lax",
-        path="/api/v1/facebook/callback"
-    )
+    expires_at = oauth_state.expires_at
 
-    return response
+    # Handle databases that return a naive datetime.
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+    if oauth_state.consumed_at is not None or expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Facebook authorization state has expired or was already used"
+        )
+
+    user = db.get(User, oauth_state.user_id)
+
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="SocialBoost user account unavailable"
+        )
+
+    oauth_state.consumed_at = now
+
+    try:
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to validate Facebook authorization"
+        )
+
+    return user
 
 
 # --------------------------------------------------
@@ -204,40 +296,45 @@ async def facebook_connect():
 # --------------------------------------------------
 
 @router.get("/callback")
-async def facebook_callback(request: Request):
+async def facebook_callback(
+    code: str = None,
+    state: str = None,
+    error: str = None,
+    db: Session = Depends(get_db),
+):
 
     validate_facebook_configuration()
 
-    state = request.query_params.get("state")
-    code = request.query_params.get("code")
-    error = request.query_params.get("error")
+    if not state:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing Facebook authorization state"
+        )
 
-    response = None
+    # Validate and consume state before processing the callback.
+    current_user = consume_oauth_state(state, db)
 
     if error:
         raise HTTPException(
-            status_code=400,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Facebook authorization was not completed"
         )
 
-    if not state or not code:
+    if not code:
         raise HTTPException(
-            status_code=400,
-            detail="Missing OAuth authorization parameters"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing Facebook authorization code"
         )
 
-    cookie_nonce = request.cookies.get(STATE_COOKIE_NAME)
+    try:
+        validate_encryption_configuration()
 
-    if not cookie_nonce or not validate_oauth_state(
-        state,
-        cookie_nonce
-    ):
+    except RuntimeError:
         raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired OAuth state"
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Facebook token encryption is not configured"
         )
 
-    # Exchange authorization code for user access token.
     token_url = (
         FACEBOOK_GRAPH_URL.format(FACEBOOK_GRAPH_API_VERSION)
         + "/oauth/access_token"
@@ -250,9 +347,14 @@ async def facebook_callback(request: Request):
         "code": code,
     }
 
+    graph_base = FACEBOOK_GRAPH_URL.format(
+        FACEBOOK_GRAPH_API_VERSION
+    )
+
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
 
+            # Exchange authorization code.
             token_response = await client.get(
                 token_url,
                 params=token_params
@@ -266,18 +368,13 @@ async def facebook_callback(request: Request):
 
             if not user_access_token:
                 raise HTTPException(
-                    status_code=502,
+                    status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Facebook did not return an access token"
                 )
 
-            # Retrieve Pages managed by the authenticated user.
-            pages_url = (
-                FACEBOOK_GRAPH_URL.format(FACEBOOK_GRAPH_API_VERSION)
-                + "/me/accounts"
-            )
-
+            # Retrieve Pages managed by the Facebook user.
             pages_response = await client.get(
-                pages_url,
+                graph_base + "/me/accounts",
                 params={
                     "fields": "id,name,category,access_token",
                     "access_token": user_access_token,
@@ -290,53 +387,138 @@ async def facebook_callback(request: Request):
 
     except httpx.HTTPStatusError:
         raise HTTPException(
-            status_code=502,
+            status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Facebook API rejected the authorization request"
         )
 
     except httpx.RequestError:
         raise HTTPException(
-            status_code=502,
+            status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Unable to connect to Facebook"
         )
 
     except ValueError:
         raise HTTPException(
-            status_code=502,
+            status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Facebook returned an invalid response"
         )
 
-    # Do not expose access tokens to the mobile application.
-    pages = []
+    facebook_pages = pages_data.get("data")
 
-    for page in pages_data.get("data", []):
-        pages.append({
-            "page_id": page.get("id"),
-            "page_name": page.get("name"),
-            "category": page.get("category"),
-        })
+    if not isinstance(facebook_pages, list):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Facebook returned an invalid Pages response"
+        )
 
-    response = {
-        "status": "authorized",
+    saved_pages = []
+
+    try:
+        for page in facebook_pages:
+
+            page_id = page.get("id")
+            page_name = page.get("name")
+            page_access_token = page.get("access_token")
+
+            if not page_id or not page_name or not page_access_token:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Facebook returned incomplete Page information"
+                )
+
+            encrypted_token = encrypt_token(page_access_token)
+
+            existing_page = db.scalar(
+                select(FacebookPage).where(
+                    FacebookPage.user_id == current_user.id,
+                    FacebookPage.page_id == str(page_id)
+                )
+            )
+
+            if existing_page:
+
+                existing_page.page_name = page_name
+                existing_page.category = page.get("category")
+                existing_page.encrypted_access_token = encrypted_token
+                existing_page.is_active = True
+
+            else:
+
+                new_page = FacebookPage(
+                    user_id=current_user.id,
+                    page_id=str(page_id),
+                    page_name=page_name,
+                    category=page.get("category"),
+                    encrypted_access_token=encrypted_token,
+                    is_active=True,
+                )
+
+                db.add(new_page)
+
+            saved_pages.append({
+                "page_id": str(page_id),
+                "page_name": page_name,
+                "category": page.get("category"),
+            })
+
+        db.commit()
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except SQLAlchemyError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to save Facebook Pages"
+        )
+
+    except (RuntimeError, ValueError):
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to securely process Facebook Page tokens"
+        )
+
+    return {
+        "status": "connected",
         "platform": "facebook",
-        "message": "Facebook authorization completed",
-        "pages": pages,
-        "page_count": len(pages),
-        "next_step": "Securely store Page tokens before enabling Insights",
+        "message": "Facebook Pages connected successfully",
+        "pages": saved_pages,
+        "page_count": len(saved_pages),
     }
 
-    result = RedirectResponse(
-        url="/",
-        status_code=303
-    )
 
-    result.delete_cookie(
-        key=STATE_COOKIE_NAME,
-        path="/api/v1/facebook/callback"
-    )
+# --------------------------------------------------
+# GET CONNECTED FACEBOOK PAGES
+# --------------------------------------------------
 
-    # This initial callback is a preparation stage.
-    # Persistent encrypted token storage will be added next.
-    # Never return user or Page access tokens to the mobile app.
+@router.get("/pages")
+def get_facebook_pages(
+    current_user: User = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
 
-    return response
+    pages = db.scalars(
+        select(FacebookPage).where(
+            FacebookPage.user_id == current_user.id,
+            FacebookPage.is_active.is_(True)
+        )
+    ).all()
+
+    return {
+        "platform": "facebook",
+        "pages": [
+            {
+                "page_id": page.page_id,
+                "page_name": page.page_name,
+                "category": page.category,
+                "connected_at": page.created_at,
+            }
+            for page in pages
+        ],
+        "page_count": len(pages),
+    }
