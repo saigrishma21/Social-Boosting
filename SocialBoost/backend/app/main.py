@@ -2,16 +2,22 @@
 import os
 
 from fastapi import (
-    FastAPI, Depends, HTTPException, status
+    FastAPI,
+    Depends,
+    HTTPException,
+    status
 )
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.security import (
+    HTTPBearer,
+    HTTPAuthorizationCredentials
+)
 from fastapi.middleware.cors import CORSMiddleware
 
 from sqlalchemy.orm import Session
 from sqlalchemy import select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from .database import Base, engine, get_db
+from .database import get_db
 from .models import User
 from .schemas import (
     UserRegister,
@@ -27,11 +33,23 @@ from .security import (
     ACCESS_TOKEN_EXPIRE_MINUTES
 )
 
+
+# --------------------------------------------------
+# APPLICATION CONFIGURATION
+# --------------------------------------------------
+
+APP_VERSION = "2.1.0"
+
 app = FastAPI(
     title="SocialBoost API",
     description="SocialBoost authentication and social growth API",
-    version="2.0.0"
+    version=APP_VERSION
 )
+
+
+# --------------------------------------------------
+# CORS CONFIGURATION
+# --------------------------------------------------
 
 allowed_origins = [
     origin.strip()
@@ -43,47 +61,86 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"]
 )
+
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-@app.on_event("startup")
-def startup():
-    if engine is not None:
-        Base.metadata.create_all(bind=engine)
-
+# --------------------------------------------------
+# ROOT ENDPOINT
+# --------------------------------------------------
 
 @app.get("/")
 def home():
     return {
         "application": "SocialBoost",
         "status": "running",
-        "version": "2.0.0"
+        "version": APP_VERSION
     }
 
 
+# --------------------------------------------------
+# LIVENESS CHECK
+# --------------------------------------------------
+
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    return {
+        "status": "healthy",
+        "application": "SocialBoost",
+        "version": APP_VERSION
+    }
 
+
+# --------------------------------------------------
+# READINESS CHECK
+# --------------------------------------------------
+
+@app.get("/ready")
+def readiness(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+
+        return {
+            "status": "ready",
+            "application": "SocialBoost",
+            "database": "connected"
+        }
+
+    except SQLAlchemyError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Application is not ready: database unavailable"
+        )
+
+
+# --------------------------------------------------
+# DATABASE HEALTH CHECK
+# --------------------------------------------------
 
 @app.get("/health/db")
 def database_health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
+
         return {
             "status": "healthy",
             "database": "connected"
         }
+
     except SQLAlchemyError:
         raise HTTPException(
-            status_code=503,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database connection failed"
         )
 
+
+# --------------------------------------------------
+# USER REGISTRATION
+# --------------------------------------------------
 
 @app.post(
     "/api/v1/auth/register",
@@ -94,7 +151,7 @@ def register_user(
     request: UserRegister,
     db: Session = Depends(get_db)
 ):
-    email = str(request.email).lower()
+    email = str(request.email).strip().lower()
 
     existing_user = db.scalar(
         select(User).where(User.email == email)
@@ -102,7 +159,7 @@ def register_user(
 
     if existing_user:
         raise HTTPException(
-            status_code=409,
+            status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists"
         )
 
@@ -112,12 +169,25 @@ def register_user(
         password_hash=hash_password(request.password)
     )
 
-    db.add(user)
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+    except IntegrityError:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists"
+        )
 
     return user
 
+
+# --------------------------------------------------
+# USER LOGIN
+# --------------------------------------------------
 
 @app.post(
     "/api/v1/auth/login",
@@ -127,7 +197,7 @@ def login_user(
     request: UserLogin,
     db: Session = Depends(get_db)
 ):
-    email = str(request.email).lower()
+    email = str(request.email).strip().lower()
 
     user = db.scalar(
         select(User).where(User.email == email)
@@ -142,7 +212,7 @@ def login_user(
         or not user.is_active
     ):
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
         )
 
@@ -155,6 +225,10 @@ def login_user(
     }
 
 
+# --------------------------------------------------
+# CURRENT USER AUTHENTICATION
+# --------------------------------------------------
+
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(
         bearer_scheme
@@ -163,23 +237,26 @@ def get_current_user(
 ):
     if credentials is None:
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required"
         )
 
-    payload = decode_access_token(credentials.credentials)
+    payload = decode_access_token(
+        credentials.credentials
+    )
 
     if not payload or not payload.get("sub"):
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token"
         )
 
     try:
         user_id = int(payload["sub"])
+
     except (ValueError, TypeError):
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token"
         )
 
@@ -187,12 +264,16 @@ def get_current_user(
 
     if not user or not user.is_active:
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account unavailable"
         )
 
     return user
 
+
+# --------------------------------------------------
+# CURRENT USER PROFILE
+# --------------------------------------------------
 
 @app.get(
     "/api/v1/auth/me",
@@ -204,12 +285,25 @@ def get_profile(
     return current_user
 
 
+# --------------------------------------------------
+# SUPPORTED SOCIAL PLATFORMS
+# --------------------------------------------------
+
 @app.get("/api/v1/platforms")
 def platforms():
     return {
         "items": [
-            {"id": "youtube", "name": "YouTube"},
-            {"id": "instagram", "name": "Instagram"},
-            {"id": "facebook", "name": "Facebook"}
+            {
+                "id": "youtube",
+                "name": "YouTube"
+            },
+            {
+                "id": "instagram",
+                "name": "Instagram"
+            },
+            {
+                "id": "facebook",
+                "name": "Facebook"
+            }
         ]
     }
