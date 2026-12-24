@@ -8,6 +8,7 @@ on:
     paths:
       - "SocialBoost/backend/**"
       - ".github/workflows/socialboost-backend-ci.yml"
+      - ".github/workflows/socialboost-backend-deploy.yml"
 
   pull_request:
     branches:
