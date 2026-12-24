@@ -1,0 +1,256 @@
+
+name: SocialBoost Backend Deploy
+
+on:
+  workflow_run:
+    workflows:
+      - "SocialBoost Backend CI"
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: socialboost-production-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, Push and Deploy Backend
+    runs-on: ubuntu-latest
+
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: "858676732012"
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      IMAGE_TAG: ${{ github.event.workflow_run.head_sha }}
+
+    steps:
+      - name: Checkout successful CI commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Validate deployment configuration
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          [[ -n "$AWS_REGION" ]] || {
+            echo "AWS_REGION variable is missing."
+            exit 1
+          }
+
+          [[ -n "$ECR_REPOSITORY" ]] || {
+            echo "ECR_REPOSITORY variable is missing."
+            exit 1
+          }
+
+          [[ -n "$EC2_INSTANCE_ID" ]] || {
+            echo "EC2_INSTANCE_ID variable is missing."
+            exit 1
+          }
+
+          [[ -f "SocialBoost/backend/Dockerfile" ]] || {
+            echo "Backend Dockerfile not found."
+            exit 1
+          }
+
+          [[ -f "SocialBoost/deploy/deploy-backend.sh" ]] || {
+            echo "Deployment script not found."
+            exit 1
+          }
+
+          echo "Deployment configuration validated."
+
+      - name: Configure AWS credentials using GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify AWS identity
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          aws sts get-caller-identity
+
+      - name: Authenticate with Amazon ECR
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login \
+                --username AWS \
+                --password-stdin "$ECR_REGISTRY"
+
+      - name: Build and push backend Docker image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+
+          echo "Building image: ${IMAGE_URI}"
+
+          docker build \
+            --pull \
+            --file SocialBoost/backend/Dockerfile \
+            --tag "$IMAGE_URI" \
+            SocialBoost/backend
+
+          docker push "$IMAGE_URI"
+
+          echo "IMAGE_URI=${IMAGE_URI}" >> "$GITHUB_ENV"
+
+      - name: Prepare deployment script for SSM
+        shell: bash
+        env:
+          DEPLOY_SCRIPT_PATH: SocialBoost/deploy/deploy-backend.sh
+        run: |
+          set -Eeuo pipefail
+
+          DEPLOY_SCRIPT_B64="$(base64 -w 0 "$DEPLOY_SCRIPT_PATH")"
+
+          export DEPLOY_SCRIPT_B64
+          export IMAGE_URI
+
+          python3 <<'PY'
+          import json
+          import os
+
+          encoded = os.environ["DEPLOY_SCRIPT_B64"]
+          image_uri = os.environ["IMAGE_URI"]
+
+          destination = "/opt/socialboost/deploy/deploy-backend.sh"
+
+          commands = [
+              "install -d -m 0755 /opt/socialboost/deploy"
+          ]
+
+          chunks = [
+              encoded[i:i + 2500]
+              for i in range(0, len(encoded), 2500)
+          ]
+
+          for index, chunk in enumerate(chunks):
+              operator = ">" if index == 0 else ">>"
+              commands.append(
+                  f"printf '%s' '{chunk}' {operator} '{destination}.b64'"
+              )
+
+          commands.extend([
+              f"base64 -d '{destination}.b64' > '{destination}'",
+              f"rm -f '{destination}.b64'",
+              f"chmod 700 '{destination}'",
+              f"bash '{destination}' '{image_uri}'"
+          ])
+
+          with open("ssm-parameters.json", "w") as file:
+              json.dump({"commands": commands}, file)
+
+          print(f"Prepared deployment script in {len(chunks)} chunks.")
+          PY
+
+      - name: Send deployment command to EC2 through SSM
+        id: ssm
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          COMMAND_ID=$(
+            aws ssm send-command \
+              --region "$AWS_REGION" \
+              --instance-ids "$EC2_INSTANCE_ID" \
+              --document-name "AWS-RunShellScript" \
+              --comment "SocialBoost backend deployment ${IMAGE_TAG}" \
+              --parameters file://ssm-parameters.json \
+              --timeout-seconds 600 \
+              --max-concurrency "1" \
+              --max-errors "0" \
+              --query "Command.CommandId" \
+              --output text
+          )
+
+          echo "SSM Command ID: ${COMMAND_ID}"
+          echo "command_id=${COMMAND_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for deployment and verify result
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          COMMAND_ID="${{ steps.ssm.outputs.command_id }}"
+          STATUS="Pending"
+
+          echo "Waiting for EC2 deployment..."
+
+          for attempt in $(seq 1 60); do
+            if STATUS=$(
+              aws ssm get-command-invocation \
+                --region "$AWS_REGION" \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$EC2_INSTANCE_ID" \
+                --query "Status" \
+                --output text 2>/dev/null
+            ); then
+              echo "Deployment status: ${STATUS}"
+            else
+              STATUS="Pending"
+            fi
+
+            case "$STATUS" in
+              Success)
+                echo "Deployment completed successfully."
+                break
+                ;;
+              Failed|TimedOut|Cancelled|Cancelling)
+                echo "Deployment failed with status: ${STATUS}"
+
+                aws ssm get-command-invocation \
+                  --region "$AWS_REGION" \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query "{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}" \
+                  --output json || true
+
+                exit 1
+                ;;
+              *)
+                sleep 10
+                ;;
+            esac
+          done
+
+          if [[ "$STATUS" != "Success" ]]; then
+            echo "Deployment did not complete within the expected time."
+            exit 1
+          fi
+
+          echo "Deployment output:"
+
+          aws ssm get-command-invocation \
+            --region "$AWS_REGION" \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$EC2_INSTANCE_ID" \
+            --query "StandardOutputContent" \
+            --output text
+
+          echo "SocialBoost backend deployment successful."
