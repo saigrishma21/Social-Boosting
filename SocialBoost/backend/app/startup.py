@@ -25,9 +25,17 @@ logger = logging.getLogger("socialboost.startup")
 AWS_REGION = "eu-west-2"
 SECRET_ID = "socialboost/database/credentials"
 
-# Resolve paths relative to startup.py.
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ALEMBIC_CONFIG_PATH = os.path.join(BASE_DIR, "alembic.ini")
+# startup.py is inside backend/app/.
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# Backend directory is one level above app/.
+BACKEND_DIR = os.path.dirname(APP_DIR)
+
+# Alembic configuration is located inside backend/.
+ALEMBIC_CONFIG_PATH = os.path.join(
+    BACKEND_DIR,
+    "alembic.ini"
+)
 
 
 # --------------------------------------------------
@@ -48,7 +56,6 @@ def load_secrets():
 
     secret = json.loads(response["SecretString"])
 
-    # Required database, security and Facebook configuration.
     required_fields = [
         "username",
         "password",
@@ -110,7 +117,7 @@ def load_secrets():
             "JWT signing key is too short"
         )
 
-    # Validate Fernet encryption key without displaying it.
+    # Validate Fernet encryption key.
     Fernet(
         secret["TOKEN_ENCRYPTION_KEY"].encode("utf-8")
     )
@@ -170,10 +177,11 @@ def run_database_migrations():
             + ALEMBIC_CONFIG_PATH
         )
 
+    # Load the correct Alembic configuration.
     config = Config(ALEMBIC_CONFIG_PATH)
 
-    # Run migrations from the backend directory.
-    os.chdir(BASE_DIR)
+    # Ensure migrations run from backend directory.
+    os.chdir(BACKEND_DIR)
 
     command.upgrade(config, "head")
 
@@ -190,10 +198,10 @@ def main():
 
     try:
 
-        # Load configuration before importing application modules.
+        # Load secrets before application imports.
         load_secrets()
 
-        # Run migrations when explicitly requested.
+        # Run migrations only when explicitly requested.
         if len(sys.argv) > 1 and sys.argv[1] == "migrate":
 
             run_database_migrations()
