@@ -6,16 +6,33 @@ import sys
 
 import boto3
 import uvicorn
+
 from sqlalchemy.engine import URL
 from cryptography.fernet import Fernet
 
+from alembic import command
+from alembic.config import Config
+
+
+# --------------------------------------------------
+# APPLICATION CONFIGURATION
+# --------------------------------------------------
 
 logging.basicConfig(level=logging.INFO)
+
 logger = logging.getLogger("socialboost.startup")
 
 AWS_REGION = "eu-west-2"
 SECRET_ID = "socialboost/database/credentials"
 
+# Resolve paths relative to startup.py.
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ALEMBIC_CONFIG_PATH = os.path.join(BASE_DIR, "alembic.ini")
+
+
+# --------------------------------------------------
+# LOAD AWS SECRETS
+# --------------------------------------------------
 
 def load_secrets():
     """Load production configuration from AWS Secrets Manager."""
@@ -31,6 +48,7 @@ def load_secrets():
 
     secret = json.loads(response["SecretString"])
 
+    # Required database, security and Facebook configuration.
     required_fields = [
         "username",
         "password",
@@ -58,7 +76,10 @@ def load_secrets():
             + ", ".join(missing)
         )
 
-    # Configure database connection.
+    # --------------------------------------------------
+    # DATABASE CONFIGURATION
+    # --------------------------------------------------
+
     database_url = URL.create(
         drivername="postgresql+psycopg",
         username=secret["username"],
@@ -72,18 +93,32 @@ def load_secrets():
         hide_password=False
     )
 
-    # Configure application security.
+    # --------------------------------------------------
+    # APPLICATION SECURITY CONFIGURATION
+    # --------------------------------------------------
+
     os.environ["JWT_SECRET_KEY"] = secret["JWT_SECRET_KEY"]
-    os.environ["TOKEN_ENCRYPTION_KEY"] = secret["TOKEN_ENCRYPTION_KEY"]
+
+    os.environ["TOKEN_ENCRYPTION_KEY"] = (
+        secret["TOKEN_ENCRYPTION_KEY"]
+    )
+
     os.environ["APP_ENV"] = "production"
 
     if len(secret["JWT_SECRET_KEY"].encode("utf-8")) < 32:
-        raise RuntimeError("JWT signing key is too short")
+        raise RuntimeError(
+            "JWT signing key is too short"
+        )
 
-    # Validate the Fernet encryption key without displaying it.
-    Fernet(secret["TOKEN_ENCRYPTION_KEY"].encode("utf-8"))
+    # Validate Fernet encryption key without displaying it.
+    Fernet(
+        secret["TOKEN_ENCRYPTION_KEY"].encode("utf-8")
+    )
 
-    # Load Facebook OAuth configuration.
+    # --------------------------------------------------
+    # FACEBOOK OAUTH CONFIGURATION
+    # --------------------------------------------------
+
     facebook_fields = [
         "META_APP_ID",
         "META_APP_SECRET",
@@ -96,7 +131,10 @@ def load_secrets():
     for field in facebook_fields:
         os.environ[field] = str(secret[field]).strip()
 
-    # Validate Facebook configuration.
+    # --------------------------------------------------
+    # FACEBOOK CONFIGURATION VALIDATION
+    # --------------------------------------------------
+
     if not os.environ["FACEBOOK_REDIRECT_URI"].startswith("https://"):
         raise RuntimeError(
             "FACEBOOK_REDIRECT_URI must use HTTPS in production"
@@ -107,7 +145,9 @@ def load_secrets():
             "FACEBOOK_GRAPH_API_VERSION must start with 'v'"
         )
 
-    if len(os.environ["FACEBOOK_STATE_SECRET"].encode("utf-8")) < 32:
+    if len(
+        os.environ["FACEBOOK_STATE_SECRET"].encode("utf-8")
+    ) < 32:
         raise RuntimeError(
             "FACEBOOK_STATE_SECRET must contain at least 32 bytes"
         )
@@ -117,21 +157,52 @@ def load_secrets():
     )
 
 
+# --------------------------------------------------
+# DATABASE MIGRATIONS
+# --------------------------------------------------
+
+def run_database_migrations():
+    """Execute Alembic migrations using the backend configuration."""
+
+    if not os.path.isfile(ALEMBIC_CONFIG_PATH):
+        raise RuntimeError(
+            "Alembic configuration file not found: "
+            + ALEMBIC_CONFIG_PATH
+        )
+
+    config = Config(ALEMBIC_CONFIG_PATH)
+
+    # Run migrations from the backend directory.
+    os.chdir(BASE_DIR)
+
+    command.upgrade(config, "head")
+
+    logger.info(
+        "Database migrations completed successfully."
+    )
+
+
+# --------------------------------------------------
+# APPLICATION STARTUP
+# --------------------------------------------------
+
 def main():
+
     try:
+
+        # Load configuration before importing application modules.
         load_secrets()
 
+        # Run migrations when explicitly requested.
         if len(sys.argv) > 1 and sys.argv[1] == "migrate":
-            from alembic import command
-            from alembic.config import Config
 
-            config = Config("alembic.ini")
-            command.upgrade(config, "head")
+            run_database_migrations()
 
-            logger.info("Database migrations completed.")
             return
 
-        logger.info("Starting SocialBoost API.")
+        logger.info(
+            "Starting SocialBoost API."
+        )
 
         uvicorn.run(
             "app.main:app",
@@ -141,11 +212,18 @@ def main():
         )
 
     except Exception:
+
         logger.exception(
-            "SocialBoost startup failed. Check configuration and AWS permissions."
+            "SocialBoost startup failed. "
+            "Check configuration and AWS permissions."
         )
+
         raise
 
+
+# --------------------------------------------------
+# ENTRY POINT
+# --------------------------------------------------
 
 if __name__ == "__main__":
     main()
