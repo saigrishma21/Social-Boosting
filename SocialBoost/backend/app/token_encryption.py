@@ -1,19 +1,7 @@
 
 import os
-import base64
-import hashlib
 
 from cryptography.fernet import Fernet, InvalidToken
-
-
-# --------------------------------------------------
-# CONFIGURATION
-# --------------------------------------------------
-
-TOKEN_ENCRYPTION_KEY = os.getenv(
-    "TOKEN_ENCRYPTION_KEY",
-    ""
-).strip()
 
 
 # --------------------------------------------------
@@ -28,13 +16,18 @@ def get_fernet() -> Fernet:
     in AWS Secrets Manager in production.
     """
 
-    if not TOKEN_ENCRYPTION_KEY:
+    token_encryption_key = os.getenv(
+        "TOKEN_ENCRYPTION_KEY",
+        ""
+    ).strip()
+
+    if not token_encryption_key:
         raise RuntimeError(
             "TOKEN_ENCRYPTION_KEY environment variable is missing"
         )
 
     try:
-        key = TOKEN_ENCRYPTION_KEY.encode("utf-8")
+        key = token_encryption_key.encode("utf-8")
         return Fernet(key)
 
     except (ValueError, TypeError):
