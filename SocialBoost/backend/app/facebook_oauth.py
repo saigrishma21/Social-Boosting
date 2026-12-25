@@ -59,10 +59,10 @@ FACEBOOK_STATE_SECRET = os.getenv(
 FACEBOOK_AUTHORIZE_URL = "https://www.facebook.com/{}/dialog/oauth"
 FACEBOOK_GRAPH_URL = "https://graph.facebook.com/{}"
 
+# Permissions currently selected in Meta Login Configuration.
 FACEBOOK_PERMISSIONS = [
     "pages_show_list",
     "pages_read_engagement",
-    "read_insights",
 ]
 
 STATE_MAX_AGE_SECONDS = 600
