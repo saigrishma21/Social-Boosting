@@ -38,7 +38,13 @@ def load_secrets():
         "port",
         "dbname",
         "JWT_SECRET_KEY",
-        "TOKEN_ENCRYPTION_KEY"
+        "TOKEN_ENCRYPTION_KEY",
+        "META_APP_ID",
+        "META_APP_SECRET",
+        "META_CONFIG_ID",
+        "FACEBOOK_REDIRECT_URI",
+        "FACEBOOK_GRAPH_API_VERSION",
+        "FACEBOOK_STATE_SECRET"
     ]
 
     missing = [
@@ -52,6 +58,7 @@ def load_secrets():
             + ", ".join(missing)
         )
 
+    # Configure database connection.
     database_url = URL.create(
         drivername="postgresql+psycopg",
         username=secret["username"],
@@ -65,6 +72,7 @@ def load_secrets():
         hide_password=False
     )
 
+    # Configure application security.
     os.environ["JWT_SECRET_KEY"] = secret["JWT_SECRET_KEY"]
     os.environ["TOKEN_ENCRYPTION_KEY"] = secret["TOKEN_ENCRYPTION_KEY"]
     os.environ["APP_ENV"] = "production"
@@ -75,7 +83,38 @@ def load_secrets():
     # Validate the Fernet encryption key without displaying it.
     Fernet(secret["TOKEN_ENCRYPTION_KEY"].encode("utf-8"))
 
-    logger.info("Production configuration loaded successfully.")
+    # Load Facebook OAuth configuration.
+    facebook_fields = [
+        "META_APP_ID",
+        "META_APP_SECRET",
+        "META_CONFIG_ID",
+        "FACEBOOK_REDIRECT_URI",
+        "FACEBOOK_GRAPH_API_VERSION",
+        "FACEBOOK_STATE_SECRET"
+    ]
+
+    for field in facebook_fields:
+        os.environ[field] = str(secret[field]).strip()
+
+    # Validate Facebook configuration.
+    if not os.environ["FACEBOOK_REDIRECT_URI"].startswith("https://"):
+        raise RuntimeError(
+            "FACEBOOK_REDIRECT_URI must use HTTPS in production"
+        )
+
+    if not os.environ["FACEBOOK_GRAPH_API_VERSION"].startswith("v"):
+        raise RuntimeError(
+            "FACEBOOK_GRAPH_API_VERSION must start with 'v'"
+        )
+
+    if len(os.environ["FACEBOOK_STATE_SECRET"].encode("utf-8")) < 32:
+        raise RuntimeError(
+            "FACEBOOK_STATE_SECRET must contain at least 32 bytes"
+        )
+
+    logger.info(
+        "Production database, security and Facebook configuration loaded successfully."
+    )
 
 
 def main():
